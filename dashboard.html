@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>LLM Council — CLIProxyAPI Plugin</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #efece5;
+    --card: #fbfaf6;
+    --card-alt: #f3f0e8;
+    --border: #dcd7cc;
+    --text: #16161a;
+    --muted: #525158;
+    --accent: #0e3f66;
+    --accent-contrast: #ffffff;
+    --accent-bg: rgba(14, 63, 102, 0.10);
+    --green: #165f3f;
+    --warn: #9a4a06;
+    --danger: #b42318;
+    --bar-bg: rgba(251, 250, 246, 0.94);
+    --shadow: rgba(22, 22, 26, 0.12);
+    accent-color: var(--accent);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-host-theme="light"]):not([data-host-theme="white"]) {
+      --bg: #0d1117;
+      --card: #161b22;
+      --card-alt: #0b0f14;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #79c0ff;
+      --accent-contrast: #0d1117;
+      --accent-bg: rgba(121, 192, 255, 0.14);
+      --green: #7ee787;
+      --warn: #f2cc60;
+      --danger: #ff7b72;
+      --bar-bg: rgba(22, 27, 34, 0.96);
+      --shadow: rgba(0, 0, 0, 0.45);
+    }
+  }
+  :root[data-host-theme="white"] {
+    color-scheme: light;
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --card-alt: #f2f4f7;
+    --border: #dfe3ea;
+    --bar-bg: rgba(255, 255, 255, 0.95);
+  }
+  :root[data-host-theme="light"] {
+    color-scheme: light;
+  }
+  :root[data-host-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0d1117;
+    --card: #161b22;
+    --card-alt: #0b0f14;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #79c0ff;
+    --accent-contrast: #0d1117;
+    --accent-bg: rgba(121, 192, 255, 0.14);
+    --green: #7ee787;
+    --warn: #f2cc60;
+    --danger: #ff7b72;
+    --bar-bg: rgba(22, 27, 34, 0.96);
+    --shadow: rgba(0, 0, 0, 0.45);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); padding: 20px 24px 72px; }
+  .header { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-bottom: 18px; padding-right: 196px; }
+  @media (max-width: 640px) { .header { padding-right: 0; padding-top: 44px; } }
+  h1 { margin: 0; font-size: 20px; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .nav-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; font-size: 13px; font-weight: 500; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); color: var(--accent-contrast); border-color: var(--accent); font-weight: 600; }
+  .btn.danger { color: var(--danger); }
+  .btn.sm { padding: 4px 10px; font-size: 12px; }
+  .btn.active { background: var(--accent); color: var(--accent-contrast); border-color: var(--accent); font-weight: 600; }
+  .auth-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
+  .auth-bar input { flex: 1; min-width: 220px; background: var(--card-alt); border: 1px solid var(--border); color: var(--text); padding: 6px 10px; border-radius: 6px; font-size: 13px; }
+  .status-note { font-size: 12px; color: var(--muted); }
+  .status-note.ok { color: var(--green); }
+  .status-note.err { color: var(--danger); }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .profile-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+  label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+  label.field input, label.field select { background: var(--card-alt); border: 1px solid var(--border); color: var(--text); padding: 7px 10px; border-radius: 6px; font-size: 13px; }
+  .checks { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; font-size: 13px; }
+  .checks label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .section-title { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 14px 0 8px; }
+  .selected-pills { display: flex; flex-wrap: wrap; gap: 6px; min-height: 32px; padding: 6px; background: var(--card-alt); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .pill button { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0; font-size: 14px; line-height: 1; }
+  .picker-box { background: var(--card-alt); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .picker-search { width: 100%; background: var(--card); border: 1px solid var(--border); color: var(--text); padding: 6px 10px; border-radius: 6px; font-size: 12px; margin-bottom: 8px; }
+  .model-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px; max-height: 210px; overflow-y: auto; }
+  .model-opt { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; cursor: pointer; background: var(--card); }
+  .model-opt.picked { border-color: var(--accent); background: var(--accent-bg); }
+  .model-opt .fam { font-size: 10px; color: var(--muted); margin-left: auto; text-transform: uppercase; }
+  .actions-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; position: sticky; bottom: 12px; background: var(--bar-bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; backdrop-filter: blur(8px); }
+  .layout { display: grid; grid-template-columns: 310px 1fr; gap: 16px; }
+  @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } }
+  .run-item { padding: 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; cursor: pointer; }
+  .run-item.active { border-color: var(--accent); background: var(--accent-bg); }
+  .run-q { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px; }
+  .meta { font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .subtabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0; }
+  .rank-row { display: flex; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  pre { white-space: pre-wrap; word-break: break-word; background: var(--card-alt); border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-size: 12.5px; line-height: 1.5; max-height: 480px; overflow: auto; }
+  .hidden { display: none !important; }
+  .toast { position: fixed; bottom: 72px; right: 20px; padding: 10px 14px; border-radius: 8px; background: var(--card); border: 1px solid var(--accent); color: var(--text); font-size: 13px; z-index: 99; box-shadow: 0 8px 24px var(--shadow); }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>LLM Council</h1>
+      <div class="sub">Karpathy-style 3-Stage Multi-Model Deliberation — Native CLIProxyAPI Plugin</div>
+    </div>
+    <div class="nav-tabs">
+      <button class="btn active" id="tabBtnConfig" onclick="switchMainTab('config')">Configuration</button>
+      <button class="btn" id="tabBtnRuns" onclick="switchMainTab('runs')">Deliberations Inspector</button>
+    </div>
+  </div>
+
+  <div class="auth-bar" id="authBar">
+    <span class="meta">Management Key:</span>
+    <input type="password" id="mgmtKeyInput" placeholder="Enter CLIProxyAPI management key (auto-detected if logged into CPA WebUI)" />
+    <button class="btn sm" onclick="connectWithKey()">Connect</button>
+    <span class="status-note" id="connStatus">Loading catalog & config...</span>
+  </div>
+
+  <!-- CONFIGURATION TAB -->
+  <div id="viewConfig">
+    <div class="panel">
+      <div class="grid-2">
+        <label class="field">
+          <span>Plugin Status</span>
+          <div class="checks" style="margin-top:4px;">
+            <label><input type="checkbox" id="cfgEnabled" checked /> Enabled</label>
+          </div>
+        </label>
+        <label class="field">
+          <span>Transcript Log Path (JSONL)</span>
+          <input type="text" id="cfgLogPath" placeholder="~/.cli-proxy-api/llm-council-history.jsonl" />
+        </label>
+      </div>
+      <div class="meta" id="catalogSummary" style="margin-top:10px;"></div>
+    </div>
+
+    <div id="profilesContainer"></div>
+
+    <div class="actions-bar">
+      <button class="btn primary" onclick="saveConfig()">Save to CLIProxyAPI</button>
+      <button class="btn" onclick="addProfile()">+ Add Council Profile</button>
+      <button class="btn" onclick="copyYAML()">Copy YAML</button>
+      <button class="btn" onclick="loadAll()">Reload</button>
+      <span class="status-note" id="saveStatus"></span>
+    </div>
+  </div>
+
+  <!-- DELIBERATIONS INSPECTOR TAB -->
+  <div id="viewRuns" class="hidden">
+    <div class="layout">
+      <div class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <span class="meta">RECENT COUNCIL RUNS</span>
+          <button class="btn sm" onclick="loadRuns()">Refresh</button>
+        </div>
+        <div id="runList"></div>
+      </div>
+      <div class="panel" id="runDetail">
+        <div class="meta">Select a council run to inspect Stage 1 opinions, Stage 2 peer rankings, and Stage 3 Chairman timing.</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+<script>
+'use strict';
+const CONFIG_API = '/v8/management/config/plugins/configs/llm-council';
+const CATALOG_API = '/v0/management/plugins/llm-council/catalog';
+const EFFECTIVE_API = '/v0/management/plugins/llm-council/effective-config';
+const RUNS_API = '/v0/management/plugins/llm-council/runs';
+const KEY_STORAGE = 'cpa_llm_council_mgmt_key';
+
+let mgmtKey = sessionStorage.getItem(KEY_STORAGE) || localStorage.getItem('cpa_management_key') || '';
+let configETag = '';
+let catalogModels = [];
+let autoDiscovered = { members: [], chairman: '' };
+let configState = { enabled: true, log_path: '', profiles: [], member_fallbacks: {} };
+let rawRemoteConfig = {};
+let runs = [];
+let selectedRunIdx = 0;
+let activeSubTab = 'ranks';
+let searchTerms = {};
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(window._toastT);
+  window._toastT = setTimeout(() => el.classList.add('hidden'), 3200);
+}
+
+function authHeaders(extra = {}) {
+  const h = { ...extra };
+  if (mgmtKey) h['Authorization'] = 'Bearer ' + mgmtKey;
+  return h;
+}
+
+async function apiFetch(url, opts = {}) {
+  const res = await fetch(url, { ...opts, headers: authHeaders(opts.headers || {}) });
+  return res;
+}
+
+function switchMainTab(tab) {
+  document.getElementById('viewConfig').classList.toggle('hidden', tab !== 'config');
+  document.getElementById('viewRuns').classList.toggle('hidden', tab !== 'runs');
+  document.getElementById('tabBtnConfig').classList.toggle('active', tab === 'config');
+  document.getElementById('tabBtnRuns').classList.toggle('active', tab === 'runs');
+  if (tab === 'runs') loadRuns();
+}
+
+function connectWithKey() {
+  mgmtKey = document.getElementById('mgmtKeyInput').value.trim();
+  if (mgmtKey) sessionStorage.setItem(KEY_STORAGE, mgmtKey);
+  else sessionStorage.removeItem(KEY_STORAGE);
+  loadAll();
+}
+
+async function loadAll() {
+  const statusEl = document.getElementById('connStatus');
+  statusEl.className = 'status-note';
+  statusEl.textContent = 'Loading...';
+
+  try {
+    const [catRes, effRes, cfgRes] = await Promise.all([
+      apiFetch(CATALOG_API),
+      apiFetch(EFFECTIVE_API),
+      apiFetch(CONFIG_API),
+    ]);
+
+    if (catRes.status === 401 || effRes.status === 401) {
+      statusEl.className = 'status-note err';
+      statusEl.textContent = 'Unauthorized — enter your CLIProxyAPI management key above and click Connect.';
+      return;
+    }
+
+    if (catRes.ok) {
+      const catData = await catRes.json();
+      catalogModels = catData.models || [];
+      autoDiscovered = catData.auto_discovered || { members: [], chairman: '' };
+    }
+
+    if (effRes.ok) {
+      const effData = await effRes.json();
+      if (effData.config) configState = effData.config;
+    }
+
+    if (cfgRes.ok) {
+      configETag = cfgRes.headers.get('ETag') || '';
+      const raw = await cfgRes.json();
+      rawRemoteConfig = (raw && typeof raw === 'object' && raw.config && typeof raw.config === 'object') ? raw.config : (raw || {});
+    }
+
+    document.getElementById('cfgEnabled').checked = Boolean(configState.enabled);
+    document.getElementById('cfgLogPath').value = configState.log_path || '';
+
+    const fams = [...new Set(catalogModels.map(m => m.family))];
+    document.getElementById('catalogSummary').textContent =
+      `Live CLIProxyAPI catalog: ${catalogModels.length} chat models across ${fams.length} families (${fams.join(', ') || 'none'}). ` +
+      `Auto-discover fallback: ${(autoDiscovered.members || []).join(', ') || 'none'}.`;
+
+    statusEl.className = 'status-note ok';
+    statusEl.textContent = `Connected (${catalogModels.length} live models)`;
+    renderProfiles();
+  } catch (err) {
+    statusEl.className = 'status-note err';
+    statusEl.textContent = 'Load failed: ' + err.message;
+  }
+}
+
+function renderProfiles() {
+  const container = document.getElementById('profilesContainer');
+  const profiles = configState.profiles || [];
+  container.innerHTML = profiles.map((prof, idx) => {
+    const selected = Array.isArray(prof.members) ? prof.members : [];
+    const term = (searchTerms[idx] || '').toLowerCase();
+    const filtered = catalogModels.filter(m => !term || m.model.toLowerCase().includes(term) || m.family.toLowerCase().includes(term) || m.provider.toLowerCase().includes(term));
+
+    const pillsHtml = selected.length
+      ? selected.map(m => `<span class="pill">${esc(m)} <button title="Remove" onclick="toggleMember(${idx}, '${esc(m)}')">&times;</button></span>`).join('')
+      : `<span class="meta">Auto-discover from live catalog (${esc((autoDiscovered.members||[]).join(', ') || 'waiting')})</span>`;
+
+    const modelOptsHtml = filtered.map(m => {
+      const picked = selected.includes(m.model);
+      return `<label class="model-opt ${picked ? 'picked' : ''}">
+        <input type="checkbox" ${picked ? 'checked' : ''} onchange="toggleMember(${idx}, '${esc(m.model)}')" />
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(m.model)} (${esc(m.provider)})">${esc(m.model)}</span>
+        <span class="fam">${esc(m.family)}</span>
+      </label>`;
+    }).join('') || '<div class="meta">No matching live models</div>';
+
+    const chairmanOpts = [`<option value="">Auto (first council member)</option>`]
+      .concat(catalogModels.map(m => `<option value="${esc(m.model)}" ${prof.chairman === m.model ? 'selected' : ''}>${esc(m.model)} [${esc(m.family)}]</option>`));
+    if (prof.chairman && !catalogModels.some(m => m.model === prof.chairman)) {
+      chairmanOpts.push(`<option value="${esc(prof.chairman)}" selected>${esc(prof.chairman)} (configured)</option>`);
+    }
+
+    return `<div class="panel">
+      <div class="profile-head">
+        <strong style="font-size:15px;">Profile: <code>${esc(prof.id || 'unnamed')}</code></strong>
+        <div style="display:flex;gap:8px;">
+          <button class="btn sm" onclick="clearMembers(${idx})">Use Auto-Discover</button>
+          ${profiles.length > 1 ? `<button class="btn sm danger" onclick="removeProfile(${idx})">Delete</button>` : ''}
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <label class="field">
+          <span>Model Alias ID (shown in PI-Desktop / clients)</span>
+          <input type="text" value="${esc(prof.id)}" oninput="updateField(${idx}, 'id', this.value)" />
+        </label>
+        <label class="field">
+          <span>Chairman Model (Stage 3 Final Synthesizer)</span>
+          <select onchange="updateField(${idx}, 'chairman', this.value)">${chairmanOpts.join('')}</select>
+        </label>
+      </div>
+
+      <div class="section-title">Council Members (Stage 1 Parallel Opinions & Stage 2 Peer Review)</div>
+      <div class="selected-pills">${pillsHtml}</div>
+      <div class="picker-box">
+        <input class="picker-search" type="text" placeholder="Filter your live CLIProxyAPI models (e.g. opus, gemini, gpt, qwen, deepseek)..." value="${esc(searchTerms[idx] || '')}" oninput="setSearch(${idx}, this.value)" />
+        <div class="model-grid">${modelOptsHtml}</div>
+      </div>
+
+      <div class="checks">
+        <label><input type="checkbox" ${prof.enable_peer_review ? 'checked' : ''} onchange="updateField(${idx}, 'enable_peer_review', this.checked)" /> Enable Stage 2 Anonymous Peer Review & Ranking</label>
+        <label><input type="checkbox" ${prof.show_rank_footer ? 'checked' : ''} onchange="updateField(${idx}, 'show_rank_footer', this.checked)" /> Append 1-line Consensus Rank Footer to Final Answer</label>
+      </div>
+
+      <div class="grid-3" style="margin-top:12px;">
+        <label class="field">
+          <span>Context Window</span>
+          <input type="number" value="${Number(prof.context_length || 400000)}" oninput="updateField(${idx}, 'context_length', Number(this.value))" />
+        </label>
+        <label class="field">
+          <span>Max Output Tokens</span>
+          <input type="number" value="${Number(prof.max_completion_tokens || 65536)}" oninput="updateField(${idx}, 'max_completion_tokens', Number(this.value))" />
+        </label>
+        <label class="field">
+          <span>Stage 1 Max Tokens / Member</span>
+          <input type="number" value="${Number(prof.stage_max_tokens || 4096)}" oninput="updateField(${idx}, 'stage_max_tokens', Number(this.value))" />
+        </label>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+window.updateField = (idx, key, val) => { configState.profiles[idx][key] = val; };
+window.setSearch = (idx, val) => { searchTerms[idx] = val; renderProfiles(); };
+window.toggleMember = (idx, model) => {
+  const arr = Array.isArray(configState.profiles[idx].members) ? [...configState.profiles[idx].members] : [];
+  const i = arr.indexOf(model);
+  if (i >= 0) arr.splice(i, 1);
+  else arr.push(model);
+  configState.profiles[idx].members = arr;
+  renderProfiles();
+};
+window.clearMembers = (idx) => {
+  configState.profiles[idx].members = [];
+  configState.profiles[idx].chairman = '';
+  renderProfiles();
+};
+window.addProfile = () => {
+  configState.profiles.push({
+    id: 'council-custom-' + (configState.profiles.length + 1),
+    description: 'Custom LLM Council profile',
+    members: [],
+    chairman: '',
+    enable_peer_review: true,
+    context_length: 400000,
+    max_completion_tokens: 65536,
+    stage_max_tokens: 4096,
+    show_rank_footer: false,
+  });
+  renderProfiles();
+};
+window.removeProfile = (idx) => {
+  configState.profiles.splice(idx, 1);
+  renderProfiles();
+};
+
+function buildPayload() {
+  return {
+    ...rawRemoteConfig,
+    enabled: document.getElementById('cfgEnabled').checked,
+    log_path: document.getElementById('cfgLogPath').value.trim(),
+    profiles: configState.profiles,
+  };
+}
+
+async function saveConfig() {
+  const st = document.getElementById('saveStatus');
+  st.className = 'status-note';
+  st.textContent = 'Saving...';
+  const payload = buildPayload();
+
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (configETag) headers['If-Match'] = configETag;
+    const res = await apiFetch(CONFIG_API, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      const nextETag = res.headers.get('ETag');
+      if (nextETag) configETag = nextETag;
+      st.className = 'status-note ok';
+      st.textContent = 'Saved & hot-reloaded in CLIProxyAPI!';
+      showToast('LLM Council configuration saved!');
+      return;
+    }
+    const text = await res.text();
+    st.className = 'status-note err';
+    st.textContent = `Save failed (HTTP ${res.status}): ${text.slice(0, 140)} — you can use Copy YAML instead.`;
+  } catch (err) {
+    st.className = 'status-note err';
+    st.textContent = 'Save error: ' + err.message;
+  }
+}
+
+function toYAML(cfg) {
+  const lines = ['plugins:', '  configs:', '    llm-council:', `      enabled: ${cfg.enabled}`];
+  if (cfg.log_path) lines.push(`      log_path: ${JSON.stringify(cfg.log_path)}`);
+  lines.push('      profiles:');
+  for (const p of cfg.profiles) {
+    lines.push(`        - id: ${JSON.stringify(p.id)}`);
+    if (p.description) lines.push(`          description: ${JSON.stringify(p.description)}`);
+    if (p.chairman) lines.push(`          chairman: ${JSON.stringify(p.chairman)}`);
+    else lines.push('          chairman: ""');
+    lines.push(`          enable_peer_review: ${Boolean(p.enable_peer_review)}`);
+    lines.push(`          show_rank_footer: ${Boolean(p.show_rank_footer)}`);
+    lines.push(`          context_length: ${Number(p.context_length || 400000)}`);
+    lines.push(`          max_completion_tokens: ${Number(p.max_completion_tokens || 65536)}`);
+    lines.push(`          stage_max_tokens: ${Number(p.stage_max_tokens || 4096)}`);
+    if (p.members && p.members.length) {
+      lines.push('          members:');
+      for (const m of p.members) lines.push(`            - ${JSON.stringify(m)}`);
+    } else {
+      lines.push('          members: []');
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+async function copyYAML() {
+  const yaml = toYAML(buildPayload());
+  try {
+    await navigator.clipboard.writeText(yaml);
+    showToast('YAML config copied to clipboard!');
+  } catch {
+    prompt('Copy YAML:', yaml);
+  }
+}
+
+async function loadRuns() {
+  try {
+    const res = await apiFetch(RUNS_API);
+    if (!res.ok) return;
+    const data = await res.json();
+    runs = data.runs || [];
+    renderRuns();
+  } catch {}
+}
+
+function renderRuns() {
+  const listEl = document.getElementById('runList');
+  if (!runs.length) {
+    listEl.innerHTML = '<div class="meta">No council runs yet. Select <b>council</b> in PI-Desktop or any OpenAI client!</div>';
+    return;
+  }
+  const rev = runs.slice().reverse();
+  if (selectedRunIdx >= rev.length) selectedRunIdx = 0;
+  listEl.innerHTML = rev.map((r, i) =>
+    `<div class="run-item ${i === selectedRunIdx ? 'active' : ''}" onclick="selectRun(${i})">
+      <div class="run-q">${esc(r.user_query || '(tool loop)')}</div>
+      <div class="meta">${esc(r.profile_id)} · S1:${r.stage1_ms||0}ms S2:${r.stage2_ms||0}ms S3:${r.stage3_ms||0}ms</div>
+    </div>`
+  ).join('');
+
+  const r = rev[selectedRunIdx];
+  const subtabs = [{ id: 'ranks', label: 'Consensus & Stage 2' }];
+  (r.stage1 || []).forEach((s, idx) => subtabs.push({ id: 's1_' + idx, label: `${s.label}: ${s.model}` }));
+
+  let bodyHtml = '';
+  if (activeSubTab === 'ranks') {
+    const ranks = (r.aggregate_ranks || []).map((rk, idx) =>
+      `<div class="rank-row"><span><b>#${idx + 1}</b> ${esc(rk.model)} (${esc(rk.label)})</span><span class="meta">avg rank: ${rk.average_rank.toFixed(2)} (${rk.votes} votes)</span></div>`
+    ).join('') || '<div class="meta">Peer review skipped (2-stage fast mode or tool-call loop).</div>';
+    const reviews = (r.stage2 || []).map(rv =>
+      `<div style="margin-top:12px;"><div class="meta">Reviewer: ${esc(rv.reviewer_model)} (${rv.latency_ms}ms)</div><pre>${esc(rv.error || rv.critique)}</pre></div>`
+    ).join('');
+    bodyHtml = `<div style="margin-bottom:12px;">${ranks}</div>${reviews}`;
+  } else if (activeSubTab.startsWith('s1_')) {
+    const s = (r.stage1 || [])[Number(activeSubTab.slice(3))];
+    if (s) bodyHtml = `<div class="meta">Model: ${esc(s.model)} · Latency: ${s.latency_ms}ms</div><pre>${esc(s.error || s.content)}</pre>`;
+  }
+
+  document.getElementById('runDetail').innerHTML =
+    `<div style="font-weight:600;margin-bottom:4px;">${esc(r.user_query)}</div>
+     <div class="meta">Chairman: ${esc(r.chairman)} · Total: ${r.total_ms}ms · HTTP ${r.status}</div>
+     <div class="subtabs">${subtabs.map(t => `<button class="btn sm ${t.id===activeSubTab?'active':''}" onclick="setSubTab('${t.id}')">${esc(t.label)}</button>`).join('')}</div>
+     ${bodyHtml}`;
+}
+
+window.selectRun = (i) => { selectedRunIdx = i; activeSubTab = 'ranks'; renderRuns(); };
+window.setSubTab = (id) => { activeSubTab = id; renderRuns(); };
+
+function applyHostTheme() {
+  let theme = '';
+  try {
+    const parentRoot = window.parent && window.parent !== window && window.parent.document && window.parent.document.documentElement;
+    if (parentRoot) {
+      const attr = String(parentRoot.getAttribute('data-theme') || '').trim().toLowerCase();
+      const cls = String(parentRoot.className || '').toLowerCase();
+      if (attr === 'dark' || cls.includes('dark') || cls.includes('black')) theme = 'dark';
+      else if (attr === 'white' || cls.includes('white')) theme = 'white';
+      else if (attr === 'light' || cls.includes('light')) theme = 'light';
+    }
+  } catch {}
+  if (!theme) {
+    try {
+      theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    } catch {
+      theme = 'light';
+    }
+  }
+  document.documentElement.dataset.hostTheme = theme;
+  document.documentElement.style.colorScheme = theme === 'dark' ? 'dark' : 'light';
+}
+
+function observeHostTheme() {
+  applyHostTheme();
+  try {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyHostTheme);
+  } catch {}
+  try {
+    const parentRoot = window.parent && window.parent !== window && window.parent.document && window.parent.document.documentElement;
+    if (parentRoot) {
+      new MutationObserver(applyHostTheme).observe(parentRoot, {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-theme'],
+      });
+    }
+  } catch {}
+}
+
+observeHostTheme();
+document.getElementById('mgmtKeyInput').value = mgmtKey;
+loadAll();
+</script>
+</body>
+</html>
