@@ -59,7 +59,7 @@ Download the library matching your OS and architecture from the [Releases](https
 ```
 
 For example on Apple Silicon macOS:
-`~/.cli-proxy-api/plugins/darwin/arm64/llm-council-v0.1.0.dylib`
+`~/.cli-proxy-api/plugins/darwin/arm64/llm-council-v1.0.0.dylib`
 
 ### Option 2: Build & Install from Source
 
@@ -69,7 +69,7 @@ cd cpa-plugin-llm-council
 make install-local
 ```
 
-This compiles the native shared library (`llm-council-v0.1.0.dylib` on macOS, `.so` on Linux, `.dll` on Windows) and installs it directly into `~/.cli-proxy-api/plugins/<GOOS>/<GOARCH>/`.
+This compiles the native shared library (`llm-council-v1.0.0.dylib` on macOS, `.so` on Linux, `.dll` on Windows) and installs it directly into `~/.cli-proxy-api/plugins/<GOOS>/<GOARCH>/`.
 
 ### Enable in `~/.cli-proxy-api/config.yaml`
 
