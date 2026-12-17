@@ -12,9 +12,13 @@ import (
 //go:embed dashboard.html
 var councilDashboardHTML []byte
 
+//go:embed logo.png
+var councilLogoPNG []byte
+
 const (
 	mgmtBasePath      = "/v0/management/plugins/" + pluginID
 	mgmtDashboardPath = "/v0/resource/plugins/" + pluginID + "/config"
+	mgmtLogoPath      = "/v0/resource/plugins/" + pluginID + "/logo.png"
 )
 
 type managementRegistrationResponse struct {
@@ -30,8 +34,8 @@ type managementRoute struct {
 
 type resourceRoute struct {
 	Path        string `json:"Path"`
-	Menu        string `json:"Menu"`
-	Description string `json:"Description"`
+	Menu        string `json:"Menu,omitempty"`
+	Description string `json:"Description,omitempty"`
 }
 
 func councilManagementRegistration() managementRegistrationResponse {
@@ -47,6 +51,9 @@ func councilManagementRegistration() managementRegistrationResponse {
 				Menu:        "LLM Council",
 				Description: "Configure council member models, chairman, peer review settings, and inspect 3-stage deliberations.",
 			},
+			{
+				Path: "/logo.png",
+			},
 		},
 	}
 }
@@ -59,6 +66,17 @@ func handleManagementRequest(p *llmCouncilPlugin, host modelHost, req pluginapi.
 			StatusCode: http.StatusOK,
 			Headers:    http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
 			Body:       councilDashboardHTML,
+		}
+	}
+
+	if path == mgmtLogoPath {
+		return pluginapi.ManagementResponse{
+			StatusCode: http.StatusOK,
+			Headers: http.Header{
+				"Content-Type":  []string{"image/png"},
+				"Cache-Control": []string{"public, max-age=86400"},
+			},
+			Body: councilLogoPNG,
 		}
 	}
 

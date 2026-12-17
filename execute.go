@@ -80,6 +80,7 @@ func newLLMCouncilPlugin(configYAML []byte, prev *llmCouncilPlugin) (*llmCouncil
 		Version:          pluginVersion,
 		Author:           "girayk",
 		GitHubRepository: pluginRepo,
+		Logo:             mgmtLogoPath,
 		ConfigFields: []pluginapi.ConfigField{
 			{Name: "enabled", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Enable LLM Council."},
 			{Name: "log_path", Type: pluginapi.ConfigFieldTypeString, Description: "JSONL path for full 3-stage council transcripts."},
