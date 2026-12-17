@@ -1,67 +1,100 @@
-# cpa-plugin-llm-council
+<div align="center">
+  <img src="./logo.png" width="128" height="128" alt="LLM Council Logo" />
+  <h1>LLM Council</h1>
+  <p><strong>Karpathy-style 3-stage multi-model deliberation plugin for CLIProxyAPI v8</strong></p>
+  <p>Parallel opinions, anonymous peer review, debate personas, consensus short-circuit, and streamed Chairman synthesis — completely in-process with zero extra servers or ports.</p>
 
-A native **CLIProxyAPI v8** dynamic library plugin implementing Andrej Karpathy's [LLM Council](https://github.com/karpathy/llm-council) 3-stage multi-model deliberation architecture — running completely **in-process** on your existing CLIProxyAPI port with **zero extra servers or ports**.
+  <p>
+    <a href="https://github.com/girayk/cpa-plugin-llm-council/releases"><img src="https://img.shields.io/github/v/release/girayk/cpa-plugin-llm-council?style=flat-square&color=fbbf24" alt="Release" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="License: MIT" /></a>
+    <img src="https://img.shields.io/badge/CLIProxyAPI-v8%20native-0f172a?style=flat-square" alt="CLIProxyAPI v8" />
+    <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows%20(amd64%20%2F%20arm64)-334155?style=flat-square" alt="Platforms" />
+  </p>
 
-Select `council` (or `council-fast`) from any OpenAI, Anthropic, or Gemini-compatible client (such as **PI-Desktop**, Cursor, Claude Code, Codex CLI, OpenCode, or Open WebUI), and get a single synthesized answer produced by multiple frontier models deliberating and anonymously peer-reviewing each other.
+  <p>
+    <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
+  </p>
+  <p>
+    <a href="#features">Features</a> ·
+    <a href="#how-it-works">How It Works</a> ·
+    <a href="#virtual-models--presets">Presets</a> ·
+    <a href="#installation">Installation</a> ·
+    <a href="#configuration">Configuration</a> ·
+    <a href="#companion-suite">Companion Suite</a>
+  </p>
+</div>
+
+---
+
+Inspired by Andrej Karpathy's [llm-council](https://github.com/karpathy/llm-council). Select `council`, `council-fast`, `council-review`, `council-arch`, or `council-quick` from **PI-Desktop**, Cursor, Claude Code, Codex CLI, OpenCode, or any OpenAI / Anthropic / Gemini client.
+
+## Features
+
+| Capability | Details |
+| :--- | :--- |
+| **Zero Hardcoded Models** | Automatically discovers up to 3 strong chat models from distinct families in your live CLIProxyAPI catalog (`host.auth.models`) whenever `members` / `chairman` are left empty. |
+| **Per-Member Timeouts & Quorum** | Independent `context.WithTimeout` deadlines (`stage1_timeout_seconds`, `stage2_timeout_seconds`) so one slow or failing member never stalls the council. Proceeds whenever at least `min_quorum` Stage 1 responses succeed (clamped to member count). Stage 2 runs only with Stage 1 survivors. |
+| **Role-Assigned Debate Mode** | Toggle `debate_mode` to give Stage 1 members distinct personas (built-in: *Architect*, *Security & Edge-Case Critic*, *Pragmatic Engineer*, *Performance & Reliability Reviewer*, or fully custom `roles`) while keeping Stage 2 peer review anonymized. |
+| **Consensus Short-Circuit** | Enable `consensus_skip_stage2` to bypass Stage 2 with zero extra LLM calls whenever the **minimum** pairwise unigram+bigram TF cosine similarity across Stage 1 responses meets `consensus_threshold` (default `0.72`). A single dissenting member prevents skipping Stage 2. |
+| **Custom Chairman Prompt & Language Lock** | Append custom synthesis instructions (`chairman_prompt`) and lock Stage 3 output to any language (`output_language`) while keeping code identifiers intact. |
+| **Reusable Virtual Model Presets** | Includes `council-review`, `council-arch`, and `council-quick` (inheriting your active members/chairman when omitted), plus full add/edit/delete support in the **Presets** tab. |
+| **Tabbed Deliberations Inspector** | Embedded dashboard in CLIProxyAPI's Management UI with **Configuration**, **Presets**, and **Deliberations Inspector** tabs — side-by-side Stage 1 opinions, role & latency pills, timeout/failure badges, consensus skip badges, Stage 2 anonymous rankings, and Light/White/Dark theme sync. |
+| **Agent & Streaming Safe** | Stage 1 runs cleanly without tool conflicts; Stage 3 preserves your client's `tools` and streams token-by-token. Multi-step tool-call loops automatically bypass Stages 1–2 and route straight to the Chairman. |
 
 ---
 
 ## How It Works
 
-```text
-Client (PI-Desktop / IDE / CLI)  ──►  model: "council"
-                                             │
-                       ┌─────────────────────┴─────────────────────┐
-                       ▼                     ▼                     ▼
-               [Stage 1: Parallel First Opinions — Any 2+ Models from Your CPA Catalog]
-                 Model A (e.g. Claude)   Model B (e.g. Gemini)   Model C (e.g. GPT/Codex)
-                       └─────────────────────┬─────────────────────┘
-                                             ▼
-               [Stage 2: Parallel Anonymous Peer Review & Ranking]
-                 Each model evaluates "Response A / B / C" blindly for bugs,
-                 missed edge cases, and insight — then outputs FINAL RANKING.
-                                             │
-                                             ▼
-               [Stage 3: Chairman Final Synthesis (Streamed)]
-                 Chairman synthesizes Stage 1 answers + Stage 2 peer critiques
-                 into ONE authoritative final answer (preserving client tools!).
+```mermaid
+flowchart TD
+    Q["Client → model: council / council-review / ..."] --> S1["Stage 1: Parallel First Opinions (optional Debate Personas)"]
+    S1 --> QG{"min_quorum met?"}
+    QG -->|"No"| ERR["Return 504 / 502 with per-member summary"]
+    QG -->|"Yes"| CS{"consensus_skip_stage2 & min similarity ≥ threshold?"}
+    CS -->|"Yes (or fast mode)"| S3["Stage 3: Chairman Final Synthesis (Streamed)"]
+    CS -->|"No"| S2["Stage 2: Anonymous Peer Review & Ranking (survivors only)"]
+    S2 --> S3
+    S3 --> OUT["Single Authoritative Answer (tools preserved)"]
 ```
 
 ---
 
-## Features
+## Virtual Models & Presets
 
-* **No Hardcoded Models Required:** Works out-of-the-box with *any* user's CLIProxyAPI providers. If you leave `members` / `chairman` empty, the plugin automatically discovers up to 3 top chat models from distinct model families in your live CLIProxyAPI catalog (`host.auth.models`).
-* **Built-In Visual Configuration Panel:** Pick your exact **Council Members**, **Chairman**, **Stage 2 Peer Review**, **Consensus Rank Footer**, and custom profiles right inside CLIProxyAPI's Management UI (**LLM Council** panel) with live model search, automatic Light/White/Dark theme sync with the host WebUI, and one-click hot-reload save.
-* **Karpathy-Style Tabbed Deliberations Inspector:** Inspect every past council run in the same UI — switch tabs to read each model's Stage 1 opinion side-by-side and see the Stage 2 anonymous peer reviews and aggregate consensus ranking.
-* **Two Default Profiles:**
-  * `council`: Full 3-stage council (Stage 1 parallel opinions → Stage 2 anonymous peer review & ranking → Stage 3 Chairman synthesis).
-  * `council-fast`: Fast 2-stage council (skips Stage 2 peer review for ~2x lower latency).
-* **Agent & Tool-Calling Safe:**
-  * Stage 1 members deliberate cleanly without conflicting tool executions, while Stage 3 Chairman keeps your client's original `tools` intact.
-  * During multi-step tool-call loops (`tool` / `tool_result` / `function_call_output`), Stages 1–2 are automatically bypassed so follow-up tool turns go straight to the Chairman.
-* **Streaming Safe:** Relies on CLIProxyAPI's native SSE keep-alive while Stages 1 & 2 run in parallel so clients never hit TTFB timeouts, then streams the Chairman's final response token-by-token.
-* **Protocol Agnostic:** Works across OpenAI Chat Completions (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), Anthropic Messages (`/v1/messages`), and Gemini payloads.
+| Model ID | Stages | Debate Mode | Notes |
+| :--- | :--- | :--- | :--- |
+| `council` | 3-stage | Optional | Default full council (Stage 1 → Stage 2 → Stage 3) |
+| `council-fast` | 2-stage | Optional | Skips Stage 2 peer review (~2× lower latency) |
+| `council-review` | 3-stage | Enabled | Built-in preset focused on bugs, security, edge cases & maintainability |
+| `council-arch` | 3-stage | Enabled | Built-in preset focused on architecture trade-offs, scalability & risks |
+| `council-quick` | 2-stage | Optional | Built-in preset using up to 2 active members for a concise verdict |
+
+*All built-in presets inherit your configured `council` members/chairman unless overridden, and you can add unlimited custom presets in the **Presets** tab.*
 
 ---
 
 ## Installation
 
 ### Prerequisites
-* **CLIProxyAPI v8+** with `plugins.enabled: true`
-* **Go 1.24+** with CGO enabled (`clang` / `gcc`) when building from source
+- **CLIProxyAPI v8+** with `plugins.enabled: true`
+- **Go 1.24+** with CGO enabled (`clang` / `gcc`) when building from source
 
-### Option 1: Prebuilt Release Binary
-Download the library matching your OS and architecture from the [Releases](https://github.com/girayk/cpa-plugin-llm-council/releases) page and place it into:
+### Option 1: CLIProxyAPI Plugins Store
+Search for **LLM Council** (`llm-council`) in the official [CLIProxyAPI Plugins Store](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store) and install it with one click.
+
+### Option 2: Prebuilt Release Binary
+Download the archive matching your OS and architecture from [Releases](https://github.com/girayk/cpa-plugin-llm-council/releases) (all 6 platforms published with `checksums.txt`: `darwin`, `linux`, `windows` × `amd64`, `arm64`), extract the shared library, and place it into:
 
 ```text
 ~/.cli-proxy-api/plugins/<GOOS>/<GOARCH>/
 ```
 
 For example on Apple Silicon macOS:
-`~/.cli-proxy-api/plugins/darwin/arm64/llm-council-v1.0.0.dylib`
+```text
+~/.cli-proxy-api/plugins/darwin/arm64/llm-council-v1.0.1.dylib
+```
 
-### Option 2: Build & Install from Source
+### Option 3: Build & Install from Source
 
 ```bash
 git clone https://github.com/girayk/cpa-plugin-llm-council.git
@@ -69,11 +102,9 @@ cd cpa-plugin-llm-council
 make install-local
 ```
 
-This compiles the native shared library (`llm-council-v1.0.0.dylib` on macOS, `.so` on Linux, `.dll` on Windows) and installs it directly into `~/.cli-proxy-api/plugins/<GOOS>/<GOARCH>/`.
-
 ### Enable in `~/.cli-proxy-api/config.yaml`
 
-Minimal setup (uses live catalog auto-discovery until you pick models in the UI):
+Minimal setup (auto-discovers from your live catalog until you pick models in the UI):
 
 ```yaml
 plugins:
@@ -83,104 +114,65 @@ plugins:
       enabled: true
 ```
 
-Then restart CLIProxyAPI (e.g., `brew services restart cliproxyapi` on macOS).
+Restart CLIProxyAPI (e.g. `brew services restart cliproxyapi` on macOS).
 
 ---
 
-## Selecting Models in the Config Panel (Recommended)
+## Configuration
 
-Because every CLIProxyAPI user has different providers and model IDs, you can choose your exact models visually without editing YAML by hand:
-
-1. Open your **CLIProxyAPI Management UI** and select **LLM Council** from the plugin menu (or open `/v0/resource/plugins/llm-council/config` on your CLIProxyAPI host).
-2. Enter your CLIProxyAPI management key if prompted.
-3. Under **Configuration**, search and check any 2+ models from your live CLIProxyAPI catalog as **Council Members**, and pick your **Chairman** model.
-4. Click **Save to CLIProxyAPI** to persist directly into `config.yaml` and hot-reload (or click **Copy YAML** if you manage your config via Git/dotfiles).
-
----
-
-## Manual YAML Configuration Reference
-
-You can also define custom profiles directly in `~/.cli-proxy-api/config.yaml`:
-
-```yaml
-plugins:
-  enabled: true
-  configs:
-    llm-council:
-      enabled: true
-      log_path: "/Users/you/.cli-proxy-api/llm-council-history.jsonl"
-      profiles:
-        - id: "council"
-          description: "Full 3-stage LLM Council"
-          members:
-            - "claude-opus-4-6"
-            - "gemini-2.5-pro"
-            - "gpt-5.2"
-          chairman: "claude-opus-4-6"
-          enable_peer_review: true
-          show_rank_footer: false
-          context_length: 400000
-          max_completion_tokens: 65536
-          stage_max_tokens: 4096
-
-        - id: "council-fast"
-          description: "2-stage fast council (no peer review)"
-          members:
-            - "claude-sonnet-4-6"
-            - "gemini-2.5-pro"
-            - "gpt-5.2"
-          chairman: "claude-opus-4-6"
-          enable_peer_review: false
-          show_rank_footer: false
-          context_length: 400000
-          max_completion_tokens: 65536
-          stage_max_tokens: 3072
-
-      member_fallbacks:
-        claude-opus-4-6: ["claude-sonnet-4-6"]
-        gemini-2.5-pro: ["gemini-2.5-flash"]
-```
+### Visual Panel (Recommended)
+1. Open the **CLIProxyAPI Management UI** → **LLM Council** (or visit `/v0/resource/plugins/llm-council/config`).
+2. Enter your management key if prompted.
+3. Under **Configuration**, search and check any 2+ **Council Members**, select your **Chairman**, and tune **Smarter Deliberation** controls (timeouts, quorum, consensus skip, Debate Mode roles, custom chairman prompt, output language).
+4. Click **Save to CLIProxyAPI** to persist and hot-reload (or **Copy YAML**).
 
 ### Configuration Fields
 
 | Field | Description | Default |
 | :--- | :--- | :--- |
 | `enabled` | Enable or disable the plugin | `true` |
-| `log_path` | JSONL file storing full 3-stage transcripts (leave empty to disable disk logging) | `~/.cli-proxy-api/llm-council-history.jsonl` |
-| `profiles[].id` | Virtual model name exposed in `/v1/models` | `council`, `council-fast` |
-| `profiles[].members` | List of Stage 1 & Stage 2 model IDs (`[]` = auto-discover up to 3 distinct families from live catalog) | `[]` |
-| `profiles[].chairman` | Stage 3 final synthesizer model ID (`""` = auto-pick first member) | `""` |
-| `profiles[].enable_peer_review` | Run Stage 2 anonymous peer review & ranking | `true` (`council`), `false` (`council-fast`) |
-| `profiles[].show_rank_footer` | Ask Chairman to append a compact 1-line consensus ranking footer | `false` |
-| `profiles[].context_length` | Advertised context window metadata | `400000` |
-| `profiles[].max_completion_tokens` | Advertised max output tokens metadata | `65536` |
-| `profiles[].stage_max_tokens` | Max tokens per Stage 1 individual opinion | `4096` |
-| `member_fallbacks` | Optional fallback model list when a configured member is not currently available | `{}` |
+| `log_path` | JSONL file storing deliberation transcripts (empty disables disk logging) | `~/.cli-proxy-api/llm-council-history.jsonl` |
+| `profiles[].id` | Virtual model ID exposed in `/v1/models` | `council`, `council-fast` |
+| `profiles[].members` | Stage 1 & 2 model IDs (`[]` = auto-discover up to 3 distinct families) | `[]` |
+| `profiles[].chairman` | Stage 3 synthesizer model ID (`""` = first member) | `""` |
+| `profiles[].enable_peer_review` | Run Stage 2 anonymous peer review & ranking | `true` / `false` |
+| `profiles[].show_rank_footer` | Append a compact 1-line consensus ranking footer | `false` |
+| `profiles[].stage_max_tokens` | Max tokens per Stage 1 opinion | `4096` |
+| `stage1_timeout_seconds` | Per-member timeout in seconds for Stage 1 (`0` = none) | `60` |
+| `stage2_timeout_seconds` | Per-member timeout in seconds for Stage 2 (`0` = none) | `45` |
+| `min_quorum` | Minimum successful Stage 1 responses required (clamped to member count) | `2` |
+| `debate_mode` | Assign distinct persona roles to Stage 1 members | `false` |
+| `roles` | Custom `{name, instruction}` personas (uses 4 built-in roles when empty) | `[]` |
+| `chairman_prompt` | Optional custom synthesis instruction appended to Stage 3 | `""` |
+| `output_language` | Optional output language lock for Stage 3 (empty = match user) | `""` |
+| `consensus_skip_stage2` | Skip Stage 2 when Stage 1 responses reach `consensus_threshold` | `false` |
+| `consensus_threshold` | Min pairwise unigram+bigram TF cosine similarity (`0.30`–`0.99`) | `0.72` |
+| `presets` | Virtual model preset overrides | `council-review`, `council-arch`, `council-quick` |
+| `member_fallbacks` | Optional fallback list per configured member | `{}` |
+
+### Client Tips (PI-Desktop)
+In provider settings, if unknown models default to `128K`, set **Context Window** to `400000`, **Max Output** to `65536`, enable `Images` and `PDF`, and keep `Available for AI delegation` disabled so subagents don't trigger nested councils.
 
 ---
 
-## Client Setup Tips (PI-Desktop & OpenAI Clients)
-
-1. Refresh your model list in your client — `council` and `council-fast` will appear directly under your existing CLIProxyAPI provider.
-2. In **PI-Desktop**, if your custom provider defaults unknown models to `128K`, edit `council` in provider settings and set:
-   * **Context Window:** `400000`
-   * **Max Output:** `65536`
-   * **Capabilities:** enable `Images` and `PDF`; keep `Available for AI delegation` disabled so subagents don't trigger nested 7-call councils.
-
----
-
-## Development & Testing
+## Development
 
 ```bash
-make test          # Run unit tests (auto-discovery, 3-stage, fast 2-stage, streaming, tool-loop, management API)
+make test          # Run unit tests
 make build         # Compile shared library into dist/
-make install-local # Build and copy into ~/.cli-proxy-api/plugins/<GOOS>/<GOARCH>/
+make install-local # Build and install into ~/.cli-proxy-api/plugins/<GOOS>/<GOARCH>/
 ```
 
 ---
 
-## Credits & License
+## Companion Suite
 
-* Inspired by Andrej Karpathy's [llm-council](https://github.com/karpathy/llm-council).
-* Built for [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) v8 native plugin ABI.
-* Licensed under the [MIT License](LICENSE).
+| Plugin | Role | Repository |
+| :--- | :--- | :--- |
+| **Smart Auto Router** | Quality-first multi-family router, cooldown circuit breaker & metrics | [cpa-plugin-smart-auto-router](https://github.com/girayk/cpa-plugin-smart-auto-router) |
+| **LLM Council** *(this repo)* | Karpathy-style 3-stage multi-model deliberation, debate roles & presets | [cpa-plugin-llm-council](https://github.com/girayk/cpa-plugin-llm-council) |
+| **MCP Bridge** | Native Streamable HTTP MCP server with fallback, compare & session handoffs | [cpa-plugin-mcp](https://github.com/girayk/cpa-plugin-mcp) |
+
+## License
+
+Licensed under the [MIT License](./LICENSE).
