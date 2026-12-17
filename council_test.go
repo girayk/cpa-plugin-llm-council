@@ -669,7 +669,7 @@ profiles:
 	if err != nil {
 		t.Fatalf("newLLMCouncilPlugin: %v", err)
 	}
-	if meta.Name != pluginName || meta.Version != "1.0.1" || meta.Author != "girayk" || meta.GitHubRepository != pluginRepo {
+	if meta.Name != pluginName || meta.Version != "1.1.0" || meta.Author != "girayk" || meta.GitHubRepository != pluginRepo {
 		t.Fatalf("unexpected plugin metadata: %+v", meta)
 	}
 

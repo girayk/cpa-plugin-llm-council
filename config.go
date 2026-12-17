@@ -11,7 +11,7 @@ import (
 const (
 	pluginID      = "llm-council"
 	pluginName    = "LLM Council"
-	pluginVersion = "1.0.1"
+	pluginVersion = "1.1.0"
 	pluginRepo    = "https://github.com/girayk/cpa-plugin-llm-council"
 
 	defaultStage1TimeoutSeconds = 60
