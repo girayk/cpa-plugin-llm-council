@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -19,20 +20,27 @@ import (
 const maxStoredRuns = 60
 
 type councilRunRecord struct {
-	ID              string          `json:"id"`
-	Timestamp       int64           `json:"ts"`
-	ProfileID       string          `json:"profile_id"`
-	Chairman        string          `json:"chairman"`
-	UserQuery       string          `json:"user_query"`
-	Stage1          []stage1Result  `json:"stage1"`
-	Stage2          []stage2Result  `json:"stage2,omitempty"`
-	AggregateRanks  []aggregateRank `json:"aggregate_ranks,omitempty"`
-	Stage1Ms        int64           `json:"stage1_ms"`
-	Stage2Ms        int64           `json:"stage2_ms"`
-	Stage3Ms        int64           `json:"stage3_ms"`
-	TotalMs         int64           `json:"total_ms"`
-	SkippedToolLoop bool            `json:"skipped_tool_loop,omitempty"`
-	Status          int             `json:"status"`
+	ID               string          `json:"id"`
+	Timestamp        int64           `json:"ts"`
+	ProfileID        string          `json:"profile_id"`
+	RequestedModel   string          `json:"requested_model,omitempty"`
+	Preset           string          `json:"preset,omitempty"`
+	DebateMode       bool            `json:"debate_mode,omitempty"`
+	Chairman         string          `json:"chairman"`
+	UserQuery        string          `json:"user_query"`
+	Stage1           []stage1Result  `json:"stage1"`
+	Stage2           []stage2Result  `json:"stage2,omitempty"`
+	Stage2Skipped    bool            `json:"stage2_skipped,omitempty"`
+	Stage2SkipReason string          `json:"stage2_skip_reason,omitempty"`
+	ConsensusScore   float64         `json:"consensus_score,omitempty"`
+	AggregateRanks   []aggregateRank `json:"aggregate_ranks,omitempty"`
+	Stage1Ms         int64           `json:"stage1_ms"`
+	Stage2Ms         int64           `json:"stage2_ms"`
+	Stage3Ms         int64           `json:"stage3_ms"`
+	TotalMs          int64           `json:"total_ms"`
+	DurationMs       int64           `json:"duration_ms"`
+	SkippedToolLoop  bool            `json:"skipped_tool_loop,omitempty"`
+	Status           int             `json:"status"`
 }
 
 type modelHost interface {
@@ -77,6 +85,16 @@ func newLLMCouncilPlugin(configYAML []byte, prev *llmCouncilPlugin) (*llmCouncil
 			{Name: "log_path", Type: pluginapi.ConfigFieldTypeString, Description: "JSONL path for full 3-stage council transcripts."},
 			{Name: "profiles", Type: pluginapi.ConfigFieldTypeArray, Description: "Council virtual model profiles (members, chairman, enable_peer_review, show_rank_footer). Leave members/chairman empty for automatic live-catalog discovery."},
 			{Name: "member_fallbacks", Type: pluginapi.ConfigFieldTypeObject, Description: "Optional per-model fallback list if a council member is unavailable."},
+			{Name: "stage1_timeout_seconds", Type: pluginapi.ConfigFieldTypeInteger, Description: "Per-member timeout in seconds for Stage 1 (0 disables extra per-call timeout)."},
+			{Name: "stage2_timeout_seconds", Type: pluginapi.ConfigFieldTypeInteger, Description: "Per-member timeout in seconds for Stage 2 (0 disables extra per-call timeout)."},
+			{Name: "min_quorum", Type: pluginapi.ConfigFieldTypeInteger, Description: "Minimum successful Stage 1 responses required to proceed (clamped to member count)."},
+			{Name: "debate_mode", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Assign distinct persona roles to Stage 1 members."},
+			{Name: "roles", Type: pluginapi.ConfigFieldTypeArray, Description: "Custom debate mode roles ({name, instruction}). Defaults to built-in personas when empty."},
+			{Name: "chairman_prompt", Type: pluginapi.ConfigFieldTypeString, Description: "Optional custom synthesis instruction appended to the Stage 3 Chairman prompt."},
+			{Name: "output_language", Type: pluginapi.ConfigFieldTypeString, Description: "Optional output language lock for the Stage 3 Chairman (empty matches user language)."},
+			{Name: "consensus_skip_stage2", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Skip Stage 2 peer review when Stage 1 responses reach consensus similarity threshold."},
+			{Name: "consensus_threshold", Type: pluginapi.ConfigFieldTypeNumber, Description: "Minimum pairwise TF cosine similarity (0.30-0.99) required to skip Stage 2."},
+			{Name: "presets", Type: pluginapi.ConfigFieldTypeArray, Description: "Virtual model presets (council-review, council-arch, council-quick, or custom)."},
 		},
 	}
 	return p, meta, nil
@@ -91,12 +109,15 @@ func (p *llmCouncilPlugin) RegisterModels() pluginapi.ModelRegistrationResponse 
 	if !cfg.Enabled {
 		return resp
 	}
-	resp.Models = make([]pluginapi.ModelInfo, 0, len(cfg.Profiles))
+	resp.Models = make([]pluginapi.ModelInfo, 0, len(cfg.Profiles)+len(cfg.Presets))
+	seen := make(map[string]bool, len(cfg.Profiles)+len(cfg.Presets))
 	for _, prof := range cfg.Profiles {
 		id := strings.TrimSpace(prof.ID)
-		if id == "" {
+		key := strings.ToLower(id)
+		if !isValidModelID(id) || seen[key] {
 			continue
 		}
+		seen[key] = true
 		resp.Models = append(resp.Models, pluginapi.ModelInfo{
 			ID:                  id,
 			Object:              "model",
@@ -111,6 +132,32 @@ func (p *llmCouncilPlugin) RegisterModels() pluginapi.ModelRegistrationResponse 
 			UserDefined:         true,
 		})
 	}
+	base := cfg.primaryProfile()
+	for _, preset := range cfg.Presets {
+		id := strings.TrimSpace(preset.ID)
+		key := strings.ToLower(id)
+		if !isValidModelID(id) || seen[key] {
+			continue
+		}
+		seen[key] = true
+		desc := strings.TrimSpace(preset.Description)
+		if desc == "" {
+			desc = strings.TrimSpace(preset.Name)
+		}
+		resp.Models = append(resp.Models, pluginapi.ModelInfo{
+			ID:                  id,
+			Object:              "model",
+			OwnedBy:             pluginID,
+			DisplayName:         id,
+			Name:                id,
+			Description:         desc,
+			ContextLength:       base.ContextLength,
+			InputTokenLimit:     base.ContextLength,
+			MaxCompletionTokens: base.MaxCompletionTokens,
+			OutputTokenLimit:    base.MaxCompletionTokens,
+			UserDefined:         true,
+		})
+	}
 	return resp
 }
 
@@ -122,7 +169,7 @@ func (p *llmCouncilPlugin) RouteModel(req pluginapi.ModelRouteRequest) pluginapi
 	if !cfg.Enabled {
 		return pluginapi.ModelRouteResponse{Handled: false}
 	}
-	if _, ok := cfg.matchProfile(req.RequestedModel); !ok {
+	if _, ok := cfg.resolveTarget(req.RequestedModel); !ok {
 		return pluginapi.ModelRouteResponse{Handled: false}
 	}
 	return pluginapi.ModelRouteResponse{
@@ -175,20 +222,27 @@ func cloneValues(v url.Values) url.Values {
 func (p *llmCouncilPlugin) saveRun(cfg councilConfig, delib councilDeliberation, stage3Ms, totalMs int64, status int, host modelHost) {
 	now := time.Now()
 	rec := councilRunRecord{
-		ID:              fmt.Sprintf("council-%d", now.UnixMilli()),
-		Timestamp:       now.UnixMilli(),
-		ProfileID:       delib.ProfileID,
-		Chairman:        delib.Chairman,
-		UserQuery:       clipText(delib.UserQuery, 400),
-		Stage1:          delib.Stage1,
-		Stage2:          delib.Stage2,
-		AggregateRanks:  delib.AggregateRanks,
-		Stage1Ms:        delib.Stage1Ms,
-		Stage2Ms:        delib.Stage2Ms,
-		Stage3Ms:        stage3Ms,
-		TotalMs:         totalMs,
-		SkippedToolLoop: delib.SkippedToolLoop,
-		Status:          status,
+		ID:               fmt.Sprintf("council-%d", now.UnixMilli()),
+		Timestamp:        now.UnixMilli(),
+		ProfileID:        delib.ProfileID,
+		RequestedModel:   delib.RequestedModel,
+		Preset:           delib.Preset,
+		DebateMode:       delib.DebateMode,
+		Chairman:         delib.Chairman,
+		UserQuery:        clipText(delib.UserQuery, 400),
+		Stage1:           delib.Stage1,
+		Stage2:           delib.Stage2,
+		Stage2Skipped:    delib.Stage2Skipped,
+		Stage2SkipReason: delib.Stage2SkipReason,
+		ConsensusScore:   delib.ConsensusScore,
+		AggregateRanks:   delib.AggregateRanks,
+		Stage1Ms:         delib.Stage1Ms,
+		Stage2Ms:         delib.Stage2Ms,
+		Stage3Ms:         stage3Ms,
+		TotalMs:          totalMs,
+		DurationMs:       totalMs,
+		SkippedToolLoop:  delib.SkippedToolLoop,
+		Status:           status,
 	}
 
 	p.mu.Lock()
@@ -202,17 +256,25 @@ func (p *llmCouncilPlugin) saveRun(cfg councilConfig, delib councilDeliberation,
 		go appendRunJSONL(cfg.LogPath, rec)
 	}
 	if host != nil {
-		host.Log("info", "llm-council completed", map[string]any{
-			"profile":   delib.ProfileID,
-			"chairman":  delib.Chairman,
-			"members":   len(delib.Stage1),
-			"stage1_ms": delib.Stage1Ms,
-			"stage2_ms": delib.Stage2Ms,
-			"stage3_ms": stage3Ms,
-			"total_ms":  totalMs,
-			"tool_loop": delib.SkippedToolLoop,
-			"status":    status,
-		})
+		fields := map[string]any{
+			"profile":        delib.ProfileID,
+			"chairman":       delib.Chairman,
+			"members":        len(delib.Stage1),
+			"stage1_ms":      delib.Stage1Ms,
+			"stage2_ms":      delib.Stage2Ms,
+			"stage3_ms":      stage3Ms,
+			"total_ms":       totalMs,
+			"tool_loop":      delib.SkippedToolLoop,
+			"stage2_skipped": delib.Stage2Skipped,
+			"status":         status,
+		}
+		if delib.Preset != "" {
+			fields["preset"] = delib.Preset
+		}
+		if delib.ConsensusScore > 0 {
+			fields["consensus_score"] = delib.ConsensusScore
+		}
+		host.Log("info", "llm-council completed", fields)
 	}
 }
 
@@ -241,6 +303,20 @@ func (p *llmCouncilPlugin) liveCatalog(host modelHost) []catalogEntry {
 	return cat
 }
 
+func statusCodeFromErr(err error) int {
+	var se statusError
+	if errors.As(err, &se) && se.status > 0 {
+		return se.status
+	}
+	if errors.Is(err, context.Canceled) {
+		return 499
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout
+	}
+	return http.StatusBadGateway
+}
+
 func (p *llmCouncilPlugin) executeWithHost(req pluginapi.ExecutorRequest, host modelHost) (pluginapi.ExecutorResponse, error) {
 	if host == nil {
 		return pluginapi.ExecutorResponse{}, statusError{status: http.StatusBadGateway, message: "host callback unavailable"}
@@ -249,24 +325,29 @@ func (p *llmCouncilPlugin) executeWithHost(req pluginapi.ExecutorRequest, host m
 	cfg := p.config
 	p.mu.Unlock()
 
-	profile, ok := cfg.matchProfile(req.Model)
+	target, ok := cfg.resolveTarget(req.Model)
 	if !ok {
 		return pluginapi.ExecutorResponse{}, statusError{status: http.StatusBadRequest, message: "unknown council profile: " + req.Model}
 	}
+	profile := target.Profile
 
 	totalStart := time.Now()
 	bodyInfo := extractExecutionBody(req)
 	extracted := extractConversation(bodyInfo.entryProtocol, bodyInfo.body)
 	catalog := p.liveCatalog(host)
 
-	delib := runCouncilDeliberation(profile, cfg, extracted, catalog, host)
+	delib, delibErr := runCouncilDeliberation(context.Background(), target, cfg, extracted, catalog, host)
+	if delibErr != nil {
+		p.saveRun(cfg, delib, 0, time.Since(totalStart).Milliseconds(), statusCodeFromErr(delibErr), host)
+		return pluginapi.ExecutorResponse{}, delibErr
+	}
 	if delib.Chairman == "" {
 		return pluginapi.ExecutorResponse{}, statusError{status: http.StatusServiceUnavailable, message: "no eligible chairman model found in CLIProxyAPI catalog; select models in the LLM Council config panel"}
 	}
 
 	addon := ""
 	if !delib.SkippedToolLoop {
-		addon = buildChairmanPromptAddon(delib, profile.ShowRankFooter)
+		addon = buildChairmanPromptAddon(delib, profile.ShowRankFooter, target.ChairmanPrompt, target.OutputLanguage)
 	}
 	chairmanBody := injectChairmanBody(bodyInfo.entryProtocol, bodyInfo.body, delib.Chairman, addon)
 
@@ -302,13 +383,18 @@ func (p *llmCouncilPlugin) executeWithHost(req pluginapi.ExecutorRequest, host m
 	}
 	hdrs.Set("X-Council-Profile", profile.ID)
 	hdrs.Set("X-Council-Chairman", delib.Chairman)
+	meta := map[string]any{
+		"council_profile": profile.ID,
+		"chairman":        delib.Chairman,
+	}
+	if target.PresetID != "" {
+		hdrs.Set("X-Council-Preset", target.PresetID)
+		meta["preset"] = target.PresetID
+	}
 	return pluginapi.ExecutorResponse{
-		Payload: resp.Body,
-		Headers: hdrs,
-		Metadata: map[string]any{
-			"council_profile": profile.ID,
-			"chairman":        delib.Chairman,
-		},
+		Payload:  resp.Body,
+		Headers:  hdrs,
+		Metadata: meta,
 	}, nil
 }
 
@@ -320,10 +406,11 @@ func (p *llmCouncilPlugin) executeStreamWithHost(ctx context.Context, req plugin
 	cfg := p.config
 	p.mu.Unlock()
 
-	profile, ok := cfg.matchProfile(req.Model)
+	target, ok := cfg.resolveTarget(req.Model)
 	if !ok {
 		return statusError{status: http.StatusBadRequest, message: "unknown council profile: " + req.Model}
 	}
+	profile := target.Profile
 
 	totalStart := time.Now()
 	bodyInfo := extractExecutionBody(req)
@@ -337,7 +424,11 @@ func (p *llmCouncilPlugin) executeStreamWithHost(ctx context.Context, req plugin
 		onReady()
 	}
 
-	delib := runCouncilDeliberation(profile, cfg, extracted, catalog, host)
+	delib, delibErr := runCouncilDeliberation(ctx, target, cfg, extracted, catalog, host)
+	if delibErr != nil {
+		p.saveRun(cfg, delib, 0, time.Since(totalStart).Milliseconds(), statusCodeFromErr(delibErr), host)
+		return delibErr
+	}
 
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -348,7 +439,7 @@ func (p *llmCouncilPlugin) executeStreamWithHost(ctx context.Context, req plugin
 
 	addon := ""
 	if !delib.SkippedToolLoop {
-		addon = buildChairmanPromptAddon(delib, profile.ShowRankFooter)
+		addon = buildChairmanPromptAddon(delib, profile.ShowRankFooter, target.ChairmanPrompt, target.OutputLanguage)
 	}
 	chairmanBody := injectChairmanBody(bodyInfo.entryProtocol, bodyInfo.body, delib.Chairman, addon)
 

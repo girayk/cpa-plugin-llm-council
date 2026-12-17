@@ -2,14 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -21,11 +25,14 @@ type catalogEntry struct {
 }
 
 type stage1Result struct {
-	Model     string `json:"model"`
-	Label     string `json:"label"`
-	Content   string `json:"content"`
-	LatencyMs int64  `json:"latency_ms"`
-	Error     string `json:"error,omitempty"`
+	Model      string `json:"model"`
+	Label      string `json:"label"`
+	Role       string `json:"role,omitempty"`
+	Content    string `json:"content"`
+	LatencyMs  int64  `json:"latency_ms"`
+	DurationMs int64  `json:"duration_ms"`
+	TimedOut   bool   `json:"timed_out,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 type stage2Result struct {
@@ -33,6 +40,8 @@ type stage2Result struct {
 	Critique      string   `json:"critique"`
 	ParsedRanking []string `json:"parsed_ranking"`
 	LatencyMs     int64    `json:"latency_ms"`
+	DurationMs    int64    `json:"duration_ms"`
+	TimedOut      bool     `json:"timed_out,omitempty"`
 	Error         string   `json:"error,omitempty"`
 }
 
@@ -44,15 +53,21 @@ type aggregateRank struct {
 }
 
 type councilDeliberation struct {
-	ProfileID       string          `json:"profile_id"`
-	Chairman        string          `json:"chairman"`
-	UserQuery       string          `json:"user_query"`
-	Stage1          []stage1Result  `json:"stage1"`
-	Stage2          []stage2Result  `json:"stage2,omitempty"`
-	AggregateRanks  []aggregateRank `json:"aggregate_ranks,omitempty"`
-	Stage1Ms        int64           `json:"stage1_ms"`
-	Stage2Ms        int64           `json:"stage2_ms"`
-	SkippedToolLoop bool            `json:"skipped_tool_loop,omitempty"`
+	ProfileID        string          `json:"profile_id"`
+	RequestedModel   string          `json:"requested_model,omitempty"`
+	Preset           string          `json:"preset,omitempty"`
+	DebateMode       bool            `json:"debate_mode,omitempty"`
+	Chairman         string          `json:"chairman"`
+	UserQuery        string          `json:"user_query"`
+	Stage1           []stage1Result  `json:"stage1"`
+	Stage2           []stage2Result  `json:"stage2,omitempty"`
+	Stage2Skipped    bool            `json:"stage2_skipped,omitempty"`
+	Stage2SkipReason string          `json:"stage2_skip_reason,omitempty"`
+	ConsensusScore   float64         `json:"consensus_score,omitempty"`
+	AggregateRanks   []aggregateRank `json:"aggregate_ranks,omitempty"`
+	Stage1Ms         int64           `json:"stage1_ms"`
+	Stage2Ms         int64           `json:"stage2_ms"`
+	SkippedToolLoop  bool            `json:"skipped_tool_loop,omitempty"`
 }
 
 type chatMsg struct {
@@ -243,6 +258,14 @@ func resolveProfileModels(profile councilProfile, cfg councilConfig, catalog []c
 	return members, chairman
 }
 
+func resolveTargetModels(target resolvedTarget, cfg councilConfig, catalog []catalogEntry) (members []string, chairman string) {
+	members, chairman = resolveProfileModels(target.Profile, cfg, catalog)
+	if target.MaxMembers > 0 && len(members) > target.MaxMembers {
+		members = members[:target.MaxMembers]
+	}
+	return members, chairman
+}
+
 func extractTextFromAny(val any) string {
 	switch v := val.(type) {
 	case string:
@@ -417,27 +440,86 @@ func clipText(s string, maxChars int) string {
 	return s[:maxChars] + "\n...[truncated]"
 }
 
-func callCouncilMember(host modelHost, model string, messages []chatMsg, maxTokens int) (string, int64, error) {
+type contextModelHost interface {
+	ExecuteContext(context.Context, pluginapi.HostModelExecutionRequest) (pluginapi.HostModelExecutionResponse, error)
+}
+
+func callCouncilMember(ctx context.Context, host modelHost, model string, messages []chatMsg, maxTokens int, timeout time.Duration) (string, int64, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var (
+		callCtx context.Context
+		cancel  context.CancelFunc
+	)
+	if timeout > 0 {
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
+	} else {
+		callCtx, cancel = context.WithCancel(ctx)
+	}
+	defer cancel()
+
+	if err := callCtx.Err(); err != nil {
+		return "", 0, errors.Is(err, context.DeadlineExceeded), err
+	}
+
 	reqBody, _ := json.Marshal(map[string]any{
 		"model":      model,
 		"stream":     false,
 		"max_tokens": maxTokens,
 		"messages":   messages,
 	})
-	started := time.Now()
-	resp, err := host.Execute(pluginapi.HostModelExecutionRequest{
+	execReq := pluginapi.HostModelExecutionRequest{
 		EntryProtocol: "openai",
 		ExitProtocol:  "openai",
 		Model:         model,
 		Stream:        false,
 		Body:          reqBody,
-	})
+	}
+
+	type execOutcome struct {
+		resp pluginapi.HostModelExecutionResponse
+		err  error
+	}
+	done := make(chan execOutcome, 1)
+	started := time.Now()
+	go func() {
+		var (
+			resp pluginapi.HostModelExecutionResponse
+			err  error
+		)
+		if ch, ok := host.(contextModelHost); ok {
+			resp, err = ch.ExecuteContext(callCtx, execReq)
+		} else {
+			resp, err = host.Execute(execReq)
+		}
+		done <- execOutcome{resp: resp, err: err}
+	}()
+
+	var (
+		resp pluginapi.HostModelExecutionResponse
+		err  error
+	)
+	select {
+	case out := <-done:
+		resp, err = out.resp, out.err
+	case <-callCtx.Done():
+		elapsed := time.Since(started).Milliseconds()
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			if timeout > 0 {
+				return "", elapsed, true, fmt.Errorf("timed out after %s: %w", timeout, context.DeadlineExceeded)
+			}
+			return "", elapsed, true, callCtx.Err()
+		}
+		return "", elapsed, false, callCtx.Err()
+	}
+
 	elapsed := time.Since(started).Milliseconds()
 	if err != nil {
-		return "", elapsed, err
+		return "", elapsed, errors.Is(err, context.DeadlineExceeded), err
 	}
 	if resp.StatusCode != 0 && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		return "", elapsed, fmt.Errorf("HTTP %d: %s", resp.StatusCode, clipText(strings.TrimSpace(string(resp.Body)), 240))
+		return "", elapsed, false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, clipText(strings.TrimSpace(string(resp.Body)), 240))
 	}
 
 	var parsed struct {
@@ -448,16 +530,16 @@ func callCouncilMember(host modelHost, model string, messages []chatMsg, maxToke
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(resp.Body, &parsed); err != nil {
-		return "", elapsed, fmt.Errorf("decode response: %w", err)
+		return "", elapsed, false, fmt.Errorf("decode response: %w", err)
 	}
 	if len(parsed.Choices) == 0 {
-		return "", elapsed, fmt.Errorf("empty choices")
+		return "", elapsed, false, fmt.Errorf("empty choices")
 	}
 	content := strings.TrimSpace(extractTextFromAny(parsed.Choices[0].Message.Content))
 	if content == "" {
-		return "", elapsed, fmt.Errorf("empty content")
+		return "", elapsed, false, fmt.Errorf("empty content")
 	}
-	return content, elapsed, nil
+	return content, elapsed, false, nil
 }
 
 var (
@@ -539,53 +621,169 @@ func computeAggregateRankings(stage1 []stage1Result, stage2 []stage2Result) []ag
 	return ranks
 }
 
-func runCouncilDeliberation(profile councilProfile, cfg councilConfig, extracted extractedRequest, catalog []catalogEntry, host modelHost) councilDeliberation {
-	members, chairman := resolveProfileModels(profile, cfg, catalog)
+const minConsensusTokens = 5
+
+func tokenizeForConsensus(text string) []string {
+	lower := strings.ToLower(text)
+	return strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
+func buildTFVector(tokens []string) map[string]float64 {
+	vec := make(map[string]float64, len(tokens)*2)
+	for i, tok := range tokens {
+		vec[tok]++
+		if i+1 < len(tokens) {
+			vec[tok+" "+tokens[i+1]]++
+		}
+	}
+	return vec
+}
+
+func cosineSimilarity(a, b map[string]float64) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	var dot, normA, normB float64
+	for k, va := range a {
+		normA += va * va
+		if vb, ok := b[k]; ok {
+			dot += va * vb
+		}
+	}
+	for _, vb := range b {
+		normB += vb * vb
+	}
+	if normA == 0 || normB == 0 {
+		return 0
+	}
+	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
+}
+
+// computeConsensusScore returns the minimum pairwise unigram+bigram TF cosine
+// similarity across all responses. Taking the minimum ensures a single
+// dissenting member prevents skipping Stage 2 peer review. Returns (0, false)
+// when fewer than 2 responses are provided or any response is shorter than
+// minConsensusTokens tokens.
+func computeConsensusScore(responses []string) (float64, bool) {
+	if len(responses) < 2 {
+		return 0, false
+	}
+	vectors := make([]map[string]float64, len(responses))
+	for i, resp := range responses {
+		tokens := tokenizeForConsensus(resp)
+		if len(tokens) < minConsensusTokens {
+			return 0, false
+		}
+		vectors[i] = buildTFVector(tokens)
+	}
+	minSim := 1.0
+	for i := 0; i < len(vectors); i++ {
+		for j := i + 1; j < len(vectors); j++ {
+			sim := cosineSimilarity(vectors[i], vectors[j])
+			if sim < minSim {
+				minSim = sim
+			}
+		}
+	}
+	return math.Round(minSim*10000) / 10000, true
+}
+
+func buildStage1SystemPrompt(role *councilRole) string {
+	if role == nil {
+		return "You are an independent expert member of an LLM Council. Give your most accurate, insightful, well-structured answer directly. Do not mention being in a council."
+	}
+	var sb strings.Builder
+	sb.WriteString("You are an independent expert member of an LLM Council assigned the role of \"")
+	sb.WriteString(role.Name)
+	sb.WriteString("\".")
+	if role.Instruction != "" {
+		sb.WriteString(" ")
+		sb.WriteString(role.Instruction)
+	}
+	sb.WriteString(" Give your most accurate, insightful, well-structured answer directly from this perspective. Do not mention being in a council.")
+	return sb.String()
+}
+
+func runCouncilDeliberation(ctx context.Context, target resolvedTarget, cfg councilConfig, extracted extractedRequest, catalog []catalogEntry, host modelHost) (councilDeliberation, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	profile := target.Profile
+	members, chairman := resolveTargetModels(target, cfg, catalog)
 	delib := councilDeliberation{
-		ProfileID: profile.ID,
-		Chairman:  chairman,
-		UserQuery: extracted.UserQuery,
+		ProfileID:      profile.ID,
+		RequestedModel: target.RequestedModel,
+		Preset:         target.PresetID,
+		DebateMode:     target.DebateMode,
+		Chairman:       chairman,
+		UserQuery:      extracted.UserQuery,
 	}
 
 	if extracted.IsToolLoop {
 		delib.SkippedToolLoop = true
-		return delib
+		return delib, nil
 	}
 	if len(members) == 0 {
-		return delib
+		return delib, nil
 	}
 
-	stage1Msgs := make([]chatMsg, 0, len(extracted.CleanHistory)+1)
-	stage1Msgs = append(stage1Msgs, chatMsg{
-		Role:    "system",
-		Content: "You are an independent expert member of an LLM Council. Give your most accurate, insightful, well-structured answer directly. Do not mention being in a council.",
-	})
-	stage1Msgs = append(stage1Msgs, extracted.CleanHistory...)
-	if len(stage1Msgs) == 1 {
-		stage1Msgs = append(stage1Msgs, chatMsg{Role: "user", Content: extracted.UserQuery})
+	baseHistory := make([]chatMsg, 0, len(extracted.CleanHistory)+1)
+	baseHistory = append(baseHistory, extracted.CleanHistory...)
+	if len(baseHistory) == 0 {
+		baseHistory = append(baseHistory, chatMsg{Role: "user", Content: extracted.UserQuery})
 	}
 
-	// Stage 1: Parallel first opinions
+	var activeRoles []councilRole
+	if target.DebateMode {
+		activeRoles = target.Roles
+		if len(activeRoles) == 0 {
+			activeRoles = defaultCouncilRoles()
+		}
+	}
+
+	s1Timeout := time.Duration(cfg.Stage1TimeoutSeconds) * time.Second
+	s2Timeout := time.Duration(cfg.Stage2TimeoutSeconds) * time.Second
+
+	// Stage 1: Parallel first opinions with per-member timeout
 	s1Start := time.Now()
 	s1Results := make([]stage1Result, len(members))
 	var wg1 sync.WaitGroup
 	for i, model := range members {
 		wg1.Add(1)
-		go func(idx int, m string) {
+		var assignedRole *councilRole
+		if len(activeRoles) > 0 {
+			r := activeRoles[i%len(activeRoles)]
+			assignedRole = &r
+		}
+		go func(idx int, m string, role *councilRole) {
 			defer wg1.Done()
 			label := fmt.Sprintf("Response %c", 'A'+idx)
-			content, ms, err := callCouncilMember(host, m, stage1Msgs, profile.StageMaxTokens)
+			memberMsgs := make([]chatMsg, 0, len(baseHistory)+1)
+			memberMsgs = append(memberMsgs, chatMsg{
+				Role:    "system",
+				Content: buildStage1SystemPrompt(role),
+			})
+			memberMsgs = append(memberMsgs, baseHistory...)
+
+			content, ms, timedOut, err := callCouncilMember(ctx, host, m, memberMsgs, profile.StageMaxTokens, s1Timeout)
 			res := stage1Result{
-				Model:     m,
-				Label:     label,
-				Content:   content,
-				LatencyMs: ms,
+				Model:      m,
+				Label:      label,
+				Content:    content,
+				LatencyMs:  ms,
+				DurationMs: ms,
+				TimedOut:   timedOut,
+			}
+			if role != nil {
+				res.Role = role.Name
 			}
 			if err != nil {
 				res.Error = err.Error()
 			}
 			s1Results[idx] = res
-		}(i, model)
+		}(i, model, assignedRole)
 	}
 	wg1.Wait()
 	delib.Stage1 = s1Results
@@ -593,15 +791,63 @@ func runCouncilDeliberation(profile councilProfile, cfg councilConfig, extracted
 
 	var validStage1 []stage1Result
 	var validLabels []string
+	var failureSummaries []string
+	allFailuresTimedOut := true
 	for _, r := range s1Results {
 		if r.Error == "" && r.Content != "" {
 			validStage1 = append(validStage1, r)
 			validLabels = append(validLabels, r.Label)
+			continue
 		}
+		reason := r.Error
+		if reason == "" {
+			reason = "empty response"
+		}
+		if !r.TimedOut {
+			allFailuresTimedOut = false
+		}
+		failureSummaries = append(failureSummaries, fmt.Sprintf("%s: %s", r.Model, reason))
 	}
 
-	// Stage 2: Parallel anonymous peer review & ranking
+	effectiveQuorum := cfg.MinQuorum
+	if effectiveQuorum < 1 {
+		effectiveQuorum = 1
+	}
+	if effectiveQuorum > len(members) {
+		effectiveQuorum = len(members)
+	}
+	if len(validStage1) < effectiveQuorum {
+		if ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return delib, ctx.Err()
+		}
+		status := http.StatusBadGateway
+		if len(failureSummaries) > 0 && allFailuresTimedOut {
+			status = http.StatusGatewayTimeout
+		}
+		msg := fmt.Sprintf("council quorum not met: %d/%d Stage 1 responses succeeded", len(validStage1), effectiveQuorum)
+		if len(failureSummaries) > 0 {
+			msg += " (" + strings.Join(failureSummaries, "; ") + ")"
+		}
+		return delib, statusError{status: status, message: msg}
+	}
+
+	// Stage 2: Consensus short-circuit check, then parallel anonymous peer review & ranking
 	if profile.EnablePeerReview && len(validStage1) >= 2 {
+		if target.ConsensusSkipStage2 {
+			texts := make([]string, len(validStage1))
+			for i, r := range validStage1 {
+				texts[i] = r.Content
+			}
+			if score, ok := computeConsensusScore(texts); ok {
+				delib.ConsensusScore = score
+				if score >= cfg.ConsensusThreshold {
+					delib.Stage2Skipped = true
+					delib.Stage2SkipReason = "consensus"
+					return delib, nil
+				}
+			}
+		}
+
 		s2Start := time.Now()
 		var sb strings.Builder
 		sb.WriteString("You are evaluating different anonymized responses to the following user request:\n\n")
@@ -610,6 +856,9 @@ func runCouncilDeliberation(profile councilProfile, cfg councilConfig, extracted
 		sb.WriteString("\n\nHere are the anonymized responses from different models:\n\n")
 		for _, r := range validStage1 {
 			sb.WriteString(fmt.Sprintf("=== %s ===\n%s\n\n", r.Label, clipText(r.Content, 4500)))
+		}
+		if target.DebateMode {
+			sb.WriteString("Note: Each response may examine the request from a different assigned perspective (such as architecture, security, or pragmatism). Evaluate each response fairly on the substance, accuracy, and usefulness of its insights.\n\n")
 		}
 		sb.WriteString(`Your task:
 1. Briefly critique each response individually — highlight concrete technical strengths, bugs, missed edge cases, or flaws.
@@ -623,20 +872,22 @@ FINAL RANKING:
 Be objective and concise.`)
 
 		reviewPrompt := sb.String()
-		s2Results := make([]stage2Result, len(members))
+		s2Results := make([]stage2Result, len(validStage1))
 		var wg2 sync.WaitGroup
-		for i, reviewer := range members {
+		for i, survivor := range validStage1 {
 			wg2.Add(1)
 			go func(idx int, revModel string) {
 				defer wg2.Done()
-				critique, ms, err := callCouncilMember(host, revModel, []chatMsg{
+				critique, ms, timedOut, err := callCouncilMember(ctx, host, revModel, []chatMsg{
 					{Role: "system", Content: "You are a strict, impartial peer reviewer evaluating anonymized model outputs for technical accuracy and completeness."},
 					{Role: "user", Content: reviewPrompt},
-				}, 1400)
+				}, 1400, s2Timeout)
 				res := stage2Result{
 					ReviewerModel: revModel,
 					Critique:      critique,
 					LatencyMs:     ms,
+					DurationMs:    ms,
+					TimedOut:      timedOut,
 				}
 				if err != nil {
 					res.Error = err.Error()
@@ -644,7 +895,7 @@ Be objective and concise.`)
 					res.ParsedRanking = parseRankingFromText(critique, validLabels)
 				}
 				s2Results[idx] = res
-			}(i, reviewer)
+			}(i, survivor.Model)
 		}
 		wg2.Wait()
 		delib.Stage2 = s2Results
@@ -652,10 +903,10 @@ Be objective and concise.`)
 		delib.AggregateRanks = computeAggregateRankings(validStage1, s2Results)
 	}
 
-	return delib
+	return delib, nil
 }
 
-func buildChairmanPromptAddon(delib councilDeliberation, showRankFooter bool) string {
+func buildChairmanPromptAddon(delib councilDeliberation, showRankFooter bool, chairmanPrompt, outputLanguage string) string {
 	var validS1 []stage1Result
 	for _, r := range delib.Stage1 {
 		if r.Error == "" && r.Content != "" {
@@ -671,12 +922,18 @@ func buildChairmanPromptAddon(delib councilDeliberation, showRankFooter bool) st
 	sb.WriteString("You are the Chairman of an LLM Council. Multiple independent models have already analyzed the user's request below")
 	if len(delib.Stage2) > 0 {
 		sb.WriteString(" and anonymously peer-reviewed/ranked each other's answers")
+	} else if delib.Stage2Skipped {
+		sb.WriteString(fmt.Sprintf(" (Stage 2 peer review was skipped due to %s, similarity %.2f)", delib.Stage2SkipReason, delib.ConsensusScore))
 	}
 	sb.WriteString(".\n\n")
 
 	sb.WriteString("## Stage 1 — Individual Model Opinions\n\n")
 	for _, r := range validS1 {
-		sb.WriteString(fmt.Sprintf("### %s (%s)\n%s\n\n", r.Label, r.Model, clipText(r.Content, 4500)))
+		if r.Role != "" {
+			sb.WriteString(fmt.Sprintf("### %s (%s — Role: %s)\n%s\n\n", r.Label, r.Model, r.Role, clipText(r.Content, 4500)))
+		} else {
+			sb.WriteString(fmt.Sprintf("### %s (%s)\n%s\n\n", r.Label, r.Model, clipText(r.Content, 4500)))
+		}
 	}
 
 	if len(delib.Stage2) > 0 {
@@ -701,9 +958,18 @@ func buildChairmanPromptAddon(delib councilDeliberation, showRankFooter bool) st
 	sb.WriteString("Synthesize ALL of the above into ONE clear, accurate, comprehensive final response for the user:\n")
 	sb.WriteString("- Keep the strongest insights and fix any bugs or missed edge cases flagged in peer review.\n")
 	sb.WriteString("- Resolve contradictions explicitly with the most technically sound decision.\n")
-	sb.WriteString("- Respond naturally in the same language as the user's prompt. Do NOT dump the raw Stage 1/2 drafts verbatim.\n")
+	if lang := strings.TrimSpace(outputLanguage); lang != "" {
+		sb.WriteString(fmt.Sprintf("- Write the entire final synthesis in %s, while keeping code identifiers, file paths, commands, and standard technical terms intact. Do NOT dump the raw Stage 1/2 drafts verbatim.\n", lang))
+	} else {
+		sb.WriteString("- Respond naturally in the same language as the user's prompt. Do NOT dump the raw Stage 1/2 drafts verbatim.\n")
+	}
 	if showRankFooter && len(delib.AggregateRanks) > 0 {
 		sb.WriteString("- At the very bottom, add a single compact markdown line summarizing the council consensus order.\n")
+	}
+	if custom := strings.TrimSpace(chairmanPrompt); custom != "" {
+		sb.WriteString("\n### Additional Chairman Instructions\n")
+		sb.WriteString(custom)
+		sb.WriteString("\n")
 	}
 	sb.WriteString("</llm_council_deliberation>")
 	return sb.String()

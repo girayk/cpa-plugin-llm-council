@@ -89,7 +89,11 @@ func handleManagementRequest(p *llmCouncilPlugin, host modelHost, req pluginapi.
 
 	if path == mgmtBasePath+"/effective-config" {
 		if p == nil {
-			return jsonMgmtResponse(http.StatusOK, map[string]any{"config": defaultCouncilConfig()})
+			return jsonMgmtResponse(http.StatusOK, map[string]any{
+				"config":          defaultCouncilConfig(),
+				"default_roles":   defaultCouncilRoles(),
+				"default_presets": defaultCouncilPresets(),
+			})
 		}
 		p.mu.Lock()
 		cfg := p.config
@@ -100,18 +104,37 @@ func handleManagementRequest(p *llmCouncilPlugin, host modelHost, req pluginapi.
 				catalog = c
 			}
 		}
-		resolved := make([]map[string]any, 0, len(cfg.Profiles))
+		resolved := make([]map[string]any, 0, len(cfg.Profiles)+len(cfg.Presets))
+		seen := make(map[string]bool, len(cfg.Profiles)+len(cfg.Presets))
 		for _, prof := range cfg.Profiles {
 			m, ch := resolveProfileModels(prof, cfg, catalog)
+			seen[strings.ToLower(prof.ID)] = true
 			resolved = append(resolved, map[string]any{
 				"id":       prof.ID,
+				"kind":     "profile",
 				"members":  m,
 				"chairman": ch,
 			})
 		}
+		for _, preset := range cfg.Presets {
+			if !isValidModelID(preset.ID) || seen[strings.ToLower(preset.ID)] {
+				continue
+			}
+			if target, ok := cfg.resolveTarget(preset.ID); ok {
+				m, ch := resolveTargetModels(target, cfg, catalog)
+				resolved = append(resolved, map[string]any{
+					"id":       preset.ID,
+					"kind":     "preset",
+					"members":  m,
+					"chairman": ch,
+				})
+			}
+		}
 		return jsonMgmtResponse(http.StatusOK, map[string]any{
-			"config":   cfg,
-			"resolved": resolved,
+			"config":          cfg,
+			"resolved":        resolved,
+			"default_roles":   defaultCouncilRoles(),
+			"default_presets": defaultCouncilPresets(),
 		})
 	}
 
